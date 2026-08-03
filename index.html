@@ -375,6 +375,22 @@
     transition:all var(--dur) var(--ease);
   }
   .btn-step:hover{background:var(--brand-50);border-color:var(--brand-500)}
+  .btn-step.sm{width:32px;height:32px;font-size:1rem}
+  /* 子目标拆解 */
+  .child-row{display:flex;gap:10px;align-items:center;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+  .child-row.done{background:#f0fdf4;border-color:#bbf7d0}
+  .child-main{flex:1;min-width:0}
+  .child-t{font-size:var(--fs-sm);font-weight:600;color:var(--ink-900);display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+  .child-bar{height:6px;border-radius:4px;background:var(--line);overflow:hidden;margin:6px 0}
+  .child-bar i{display:block;height:100%;border-radius:4px;transition:width var(--dur) var(--ease)}
+  .child-meta{font-size:11px;color:var(--ink-400)}
+  .child-ctrl{display:flex;gap:4px;align-items:center;flex-shrink:0}
+  .child-add{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
+  .child-add input,.child-add select{padding:7px 9px;border:1px solid var(--line);border-radius:8px;font-size:var(--fs-xs);background:var(--surface);min-height:34px}
+  .child-add input:first-child{flex:1;min-width:130px}
+  .child-add .ck{display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-xs);color:var(--ink-600);white-space:nowrap}
+  .btn-mini.primary{background:var(--brand-500);color:#fff;border-color:var(--brand-500)}
+  .btn-mini.primary:hover{background:var(--brand-600)}
   .btn-mini{
     background:var(--surface);color:var(--brand-600);border:1px solid var(--brand-100);border-radius:8px;
     padding:7px 12px;font-size:var(--fs-xs);font-weight:600;min-height:36px;white-space:nowrap;
@@ -798,7 +814,27 @@ function normalizeData(){
     if(!g.history) g.history = [];
     if(g.recur === undefined) g.recur = false;
     if(!g.cycles) g.cycles = [];
+    if(!g.children) g.children = [];
+    if(g.base === undefined) g.base = 0;
+    g.children.forEach(function(c){
+      if(!c.period) c.period = 'month';
+      if(c.current === undefined) c.current = 0;
+  if(c.recur === undefined) c.recur = false;
+    });
+    if(g.children.length) g.current = Math.min(Number(g.target), Number(g.base||0) + g.children.reduce(function(s,c){return s+Number(c.current);},0));
   });
+}
+/* 有效进度：有子目标时 = 基准值 + 子目标进度之和 */
+function effCurrent(g){
+  var ch = g.children || [];
+  if(!ch.length) return Number(g.current);
+  var sum = Number(g.base || 0);
+  ch.forEach(function(c){ sum += Number(c.current); });
+  return Math.min(Number(g.target), sum);
+}
+/* 有子目标时，把父目标 current 同步为汇总值，保证卡片/环形图/统计一致 */
+function syncParent(g){
+  if((g.children || []).length) g.current = effCurrent(g);
 }
 
 function saveLogs(){ store.write(K.logs, logs); }
@@ -980,7 +1016,7 @@ var TABS = [
 ];
 function goalStatus(g){
   var t = todayStr();
-  var done = Number(g.current) >= Number(g.target);
+  var done = effCurrent(g) >= Number(g.target);
   if(done) return 'done';
   if(g.deadline && g.deadline < t) return 'overdue';
   if(g.deadline && g.deadline <= shiftDay(t, 7)) return 'soon';
@@ -1052,7 +1088,7 @@ function renderToday(){
   var yCnt = logs.filter(function(l){return l.date===shiftDay(t,-1);}).length;
   var weekLogs = logs.filter(function(l){ return l.date >= shiftDay(t,-6); }).length;
   var prevWeek = logs.filter(function(l){ return l.date >= shiftDay(t,-13) && l.date <= shiftDay(t,-7); }).length;
-  var doneGoals = goals.filter(function(g){ return Number(g.current) >= Number(g.target); }).length;
+  var doneGoals = goals.filter(function(g){ return effCurrent(g) >= Number(g.target); }).length;
   var weekNotes = notes.filter(function(n){ return (n.createdAt||'').slice(0,10) >= shiftDay(t,-6); }).length;
 
   var todayHint = todayCnt === yCnt ? '<div class="hint flat">— 与昨日持平</div>'
@@ -1533,10 +1569,81 @@ function applyRecurRollover(){
     (g.milestones || []).forEach(function(m){ m.done = false; });
     changed = true;
   });
+  /* 子目标（周/月循环）：过期自动重置开新期 */
+  goals.forEach(function(g){
+    (g.children || []).forEach(function(c){
+      if(!c.recur || !c.deadline) return;
+      var cExpired = c.period === 'week'
+        ? c.deadline < weekStartStr(t)
+        : c.deadline.slice(0,7) < t.slice(0,7);
+      if(!cExpired) return;
+      /* 循环重置前，把本期已投入累加进父目标基准，保留累积进度 */
+      g.base = (Number(g.base) || 0) + Number(c.current);
+      c.current = 0;
+      if(c.period === 'week'){
+        c.deadline = weekEndStr(t);
+      }else{
+      var mp = t.slice(0,7).split('-');
+    c.deadline = t.slice(0,7) + '-' + String(new Date(+mp[0], +mp[1], 0).getDate()).padStart(2,'0');
+   }
+      changed = true;
+    });
+    syncParent(g);
+  });
   if(changed){
     saveGoals();
     toast('循环目标已开启新一期，上期成绩已存入往期回顾');
   }
+}
+/* ================= 子目标（拆解） ================= */
+function addChild(gid){
+  var g = goals.find(function(x){ return x.id === gid; }); if(!g) return;
+  var title = document.getElementById('ch-t-' + gid).value.trim();
+  var per = document.getElementById('ch-p-' + gid).value;
+  var target = Number(document.getElementById('ch-n-' + gid).value);
+  var unit = document.getElementById('ch-u-' + gid).value.trim();
+  var recur = document.getElementById('ch-r-' + gid).checked;
+  if(!title){ toast('子目标名称不能为空'); return; }
+  if(!target || target < 1){ toast('目标量要大于 0'); return; }
+  var t = todayStr(), deadline;
+  if(per === 'week'){
+    deadline = weekEndStr(t);
+  }else{
+    var mp = t.slice(0,7).split('-');
+    deadline = t.slice(0,7) + '-' + String(new Date(+mp[0], +mp[1], 0).getDate()).padStart(2,'0');
+  }
+  g.children = g.children || [];
+  if(!g.children.length) g.base = Number(g.current); /* 首次拆解：当前进度存为基准 */
+  g.children.push({id:uid(), title:title, period:per, target:target, current:0, unit:unit, deadline:deadline, recur:recur});
+  syncParent(g);
+  saveGoals();
+  toast('子目标已添加，父目标进度将由子目标汇总'); renderAll();
+}
+function childStep(gid, cid, delta){
+  var g = goals.find(function(x){ return x.id === gid; }); if(!g) return;
+  var c = (g.children || []).find(function(x){ return x.id === cid; }); if(!c) return;
+  var before = Number(c.current);
+  c.current = Math.max(0, Math.min(Number(c.target), before + delta));
+  var d = Number(c.current) - before;
+  pushGoalHist(g, d); /* 父目标热力图同步 */
+  syncParent(g);
+  saveGoals(); renderAll();
+  if(d > 0 && Number(c.current) >= Number(c.target)) toast('🎉 子目标达成：' + c.title);
+}
+function delChild(gid, cid){
+  if(!confirm('删除这个子目标？其进度将不再计入父目标。')) return;
+  var g = goals.find(function(x){ return x.id === gid; }); if(!g) return;
+  g.children = (g.children || []).filter(function(x){ return x.id !== cid; });
+  syncParent(g);
+  saveGoals(); renderAll();
+}
+function toggleChildRecur(gid, cid){
+  var g = goals.find(function(x){ return x.id === gid; }); if(!g) return;
+  var c = (g.children || []).find(function(x){ return x.id === cid; }); if(!c) return;
+  c.recur = !c.recur;
+  saveGoals();
+  toast(c.recur ? '子目标已开启循环' : '子目标已关闭循环');
+  renderAll();
 }
 function toggleRecur(id){
   var g = goals.find(function(x){ return x.id === id; }); if(!g) return;
@@ -1558,6 +1665,7 @@ function pushGoalHist(g, delta){
 }
 function goalStep(id, delta){
   var g = goals.find(function(x){ return x.id === id; }); if(!g) return;
+  if((g.children || []).length){ toast('已拆解为子目标，请推进子目标来累计进度'); return; }
   var before = Number(g.current);
   g.current = Math.max(0, Math.min(Number(g.target), before + delta));
   pushGoalHist(g, Number(g.current) - before);
@@ -1566,6 +1674,7 @@ function goalStep(id, delta){
 }
 function goalSet(id){
   var g = goals.find(function(x){ return x.id === id; }); if(!g) return;
+  if((g.children || []).length){ toast('已拆解为子目标，进度由子目标汇总'); return; }
   var v = prompt('设置当前进度（0 - ' + g.target + '）：', g.current);
   if(v === null) return;
   v = Number(v);
@@ -1628,7 +1737,8 @@ function ringSvg(pct, color, track){
 }
 function goalCardHtml(g){
   var t = todayStr();
-  var pct = g.target > 0 ? Math.min(100, Math.round(Number(g.current)/Number(g.target)*100)) : 0;
+  var eff = effCurrent(g);
+  var pct = g.target > 0 ? Math.min(100, Math.round(eff/Number(g.target)*100)) : 0;
   var st = goalStatus(g);
   var color = st === 'done' ? '#059669' : (st === 'overdue' ? '#e11d48' : (st === 'soon' ? '#d97706' : '#4f46e5'));
   var track = st === 'done' ? '#d1fae5' : (st === 'overdue' ? '#fecdd3' : (st === 'soon' ? '#fde68a' : '#e0e7ff'));
@@ -1654,13 +1764,17 @@ function goalCardHtml(g){
     '<div class="g-body">' +
     '<div class="gt"><span class="gt-link" title="查看目标详情" onclick="openGoal(\'' + g.id + '\')">' + esc(g.title) + '</span> ' + perBadge + loopBadge + ' <span class="cat cat-' + g.category + '">' + g.category + '</span></div>' +
     '<div class="dl">' + dlText + '</div>' +
-    '<div class="prog-n">进度 <b>' + g.current + '</b> / ' + g.target + ' ' + esc(g.unit||'') + '</div>' +
+    '<div class="prog-n">进度 <b>' + eff + '</b> / ' + g.target + ' ' + esc(g.unit||'') +
+    ((g.children || []).length ? ' · 子目标 ' + (g.children.filter(function(c){return Number(c.current) >= Number(c.target);}).length) + '/' + g.children.length + ' 完成' : '') +
+    '</div>' +
     '</div></div>' +
     '<div class="goal-ctrl">' +
-    '<button class="btn-step" onclick="goalStep(\'' + g.id + '\',-1)" aria-label="减一">−</button>' +
-    '<button class="btn-step" onclick="goalStep(\'' + g.id + '\',1)" aria-label="加一">＋</button>' +
+    ((g.children || []).length
+      ? '<span style="font-size:12px;color:var(--ink-400)">进度由子目标汇总 →</span>'
+      : '<button class="btn-step" onclick="goalStep(\'' + g.id + '\',-1)" aria-label="减一">−</button>' +
+        '<button class="btn-step" onclick="goalStep(\'' + g.id + '\',1)" aria-label="加一">＋</button>') +
     '<button class="btn-mini" onclick="openGoal(\'' + g.id + '\')">详情</button>' +
-    '<button class="btn-mini" onclick="goalSet(\'' + g.id + '\')">直接设置</button>' +
+    (!(g.children || []).length ? '<button class="btn-mini" onclick="goalSet(\'' + g.id + '\')">直接设置</button>' : '') +
     '<button class="icon-btn del" title="删除目标" style="margin-left:auto" onclick="delGoal(\'' + g.id + '\')"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>' +
     '</div>' +
     '<div class="ms">' + msHtml +
@@ -2005,6 +2119,46 @@ function renderGoalDetail(){
     cyclesHtml += '</div>';
   }
 
+  /* 目标拆解（子目标） */
+  var kids = g.children || [];
+var childrenHtml = '<div class="card"><div class="card-h"><h2>目标拆解</h2>' +
+    (kids.length ? '<span style="margin-left:auto;font-size:12px;color:var(--ink-400)">父目标进度 = 基准 ' + (Number(g.base)||0) + ' + 子目标汇总</span>' : '') +
+    '</div>';
+  if(kids.length){
+    childrenHtml += '<div class="stack-s">';
+    kids.forEach(function(c){
+      var cpct = c.target > 0 ? Math.min(100, Math.round(Number(c.current)/Number(c.target)*100)) : 0;
+      var cdone = Number(c.current) >= Number(c.target);
+      childrenHtml += '<div class="child-row' + (cdone ? ' done' : '') + '">' +
+        '<div class="child-main">' +
+ '<div class="child-t">' + esc(c.title) +
+       '<span class="per ' + (c.period === 'week' ? 'per-week' : 'per-month') + '">' + (c.period === 'week' ? '周' : '月') + '</span>' +
+      (c.recur ? '<span class="per per-loop">循环</span>' : '') +
+          '</div>' +
+          '<div class="child-bar"><i style="width:' + cpct + '%;background:' + (cdone ? '#059669' : '#4f46e5') + '"></i></div>' +
+          '<div class="child-meta">' + c.current + '/' + c.target + ' ' + esc(c.unit||'') + ' · ' + cpct + '% · 截止 ' + c.deadline + '</div>' +
+        '</div>' +
+ '<div class="child-ctrl">' +
+          '<button class="btn-step sm" onclick="childStep(\'' + g.id + '\',\'' + c.id + '\',-1)" aria-label="减一">−</button>' +
+          '<button class="btn-step sm" onclick="childStep(\'' + g.id + '\',\'' + c.id + '\',1)" aria-label="加一">＋</button>' +
+       '<button class="icon-btn" title="' + (c.recur ? '关闭循环' : '开启循环') + '" onclick="toggleChildRecur(\'' + g.id + '\',\'' + c.id + '\')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></button>' +
+        '<button class="icon-btn del" title="删除子目标" onclick="delChild(\'' + g.id + '\',\'' + c.id + '\')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>' +
+        '</div>' +
+      '</div>';
+    });
+    childrenHtml += '</div>';
+  }else{
+    childrenHtml += '<div class="empty" style="padding:14px 14px 4px">把大目标拆成可推进的小块（周/月循环）。添加子目标后，父目标进度将由子目标自动汇总。</div>';
+  }
+  childrenHtml += '<div class="child-add">' +
+    '<input id="ch-t-' + g.id + '" placeholder="子目标名称，如「读完第 3 章」">' +
+    '<input id="ch-n-' + g.id + '" type="number" min="1" value="1" style="width:64px" placeholder="量">' +
+  '<input id="ch-u-' + g.id + '" placeholder="单位" style="width:70px" value="' + esc(g.unit||'') + '">' +
+    '<select id="ch-p-' + g.id + '"><option value="week">周</option><option value="month" selected>月</option></select>' +
+    '<label class="ck"><input type="checkbox" id="ch-r-' + g.id + '"> 循环</label>' +
+    '<button class="btn-mini primary" onclick="addChild(\'' + g.id + '\')">添加</button>' +
+  '</div></div>';
+
   body.innerHTML =
     '<div class="gd-head">' + ringSvg(pct, color, track) +
       '<h3>' + esc(g.title) +
@@ -2030,7 +2184,8 @@ function renderGoalDetail(){
     '<div class="card"><div class="card-h"><h2>里程碑</h2></div><div class="ms" style="border:none;padding-top:0">' + msHtml +
       '<div class="ms-add"><input id="dms-input-' + g.id + '" placeholder="添加里程碑，回车保存" onkeydown="if(event.key===\'Enter\')dAddMilestone(\'' + g.id + '\')">' +
       '<button class="btn-mini" onclick="dAddMilestone(\'' + g.id + '\')">添加</button></div>' +
-    '</div></div>' +
+        '</div></div>' +
+    childrenHtml +
     '<div class="card"><div class="card-h"><h2>关联日志</h2></div><div class="stack-s">' + linkedHtml + '</div></div>';
 }
 
