@@ -701,7 +701,7 @@
         <li>每条日志包含：内容、日期、<b>项目</b>（如"订单服务"，输入时自动联想已有项目）、类别（需求开发/排障/学习…）、<b>备注</b>（结论、数据、下一步）。</li>
         <li><b>关联目标</b>：写学习类日志时选上对应目标，目标详情的投入日历会亮起来。</li>
         <li>顶部「项目」「类别」两行筛选可组合使用；点条目上的铅笔展开内联编辑，所有字段都能改。</li>
-        <li>项目多了以后，点项目行的<span class="doc-k">管理</span>打开项目管理器：不常用的项目一键<b>归档</b>（界面清爽、日志保留、随时恢复），90 天未更新的项目会提示「久未更新」。</li>
+        <li>项目多了以后，点项目行的<span class="doc-k">管理</span>打开项目管理器：不常用的项目一键<b>归档</b>（界面清爽、日志保留、随时恢复），90 天未更新的项目会提示「久未更新」；<b>重命名</b>项目会把所有关联日志自动统一为新名称（若新名已存在，会确认后合并）。</li>
       </ul>
 
       <h4>目标 · 月度 + 年度</h4>
@@ -771,7 +771,7 @@ var todos = store.read(K.todos, []);
 var projectMeta = store.read(K.projectsMeta, {archived:[]});
 if(!projectMeta || !Array.isArray(projectMeta.archived)) projectMeta = {archived:[]};
 var ui = { tab:'today', logFilter:'全部', logProject:'全部', goalFilter:'全部', goalPeriod:'全部',
-  noteFilter:'全部', clearStep:0, editLogId:null, editTodoId:null, todoLogId:null, calMonth:null, calDay:null,
+  noteFilter:'全部', clearStep:0, editLogId:null, editTodoId:null, todoLogId:null, renameProj:null, calMonth:null, calDay:null,
   detailGoalId:null, detailMonth:null };
 
 /* 旧数据迁移：补齐新增字段（日志的项目/备注/关联目标，目标的周期/进度流水） */
@@ -1685,6 +1685,28 @@ function viewArchivedLogs(name){
   switchTab('logs');
   renderLogs();
 }
+/* 项目重命名：所有关联日志统一改为新名 */
+function startRenameProj(name){ ui.renameProj = name; renderProjMgr(); }
+function cancelRenameProj(){ ui.renameProj = null; renderProjMgr(); }
+function saveRenameProj(oldName){
+  var v = document.getElementById('rp-input').value.trim();
+  if(!v){ toast('名称不能为空'); return; }
+  ui.renameProj = null;
+  if(v === oldName){ renderProjMgr(); return; }
+  var exists = projectStats().some(function(s){ return s.name === v; });
+  if(exists && !confirm('项目「' + v + '」已存在，重命名后两个项目的日志会合并到一起，继续？')){
+    renderProjMgr(); return;
+  }
+  var affected = 0;
+  logs.forEach(function(l){
+    if(((l.project || '').trim() || '未分组') === oldName){ l.project = v; affected++; }
+  });
+  projectMeta.archived = projectMeta.archived.map(function(n){ return n === oldName ? v : n; });
+  if(ui.logProject === oldName) ui.logProject = v;
+  saveLogs(); saveProjectMeta();
+  toast('已统一命名：「' + oldName + '」→「' + v + '」（' + affected + ' 条日志）');
+  renderAll(); renderProjMgr();
+}
 function renderProjMgr(){
   var body = document.getElementById('projMgrBody');
   var t = todayStr();
@@ -1703,9 +1725,17 @@ function renderProjMgr(){
     html += '<div class="empty" style="padding:12px">暂无项目，写日志时填写「项目」字段即可创建</div>';
   }
   active.forEach(function(s){
+    if(ui.renameProj === s.name){
+      html += '<div class="mgr-row"><div class="todo-edit">' +
+        '<input id="rp-input" value="' + esc(s.name) + '" onkeydown="if(event.key===\'Enter\')saveRenameProj(\'' + jq(s.name) + '\')">' +
+        '<button class="btn-act" onclick="saveRenameProj(\'' + jq(s.name) + '\')">保存</button>' +
+        '<button class="btn-mini" onclick="cancelRenameProj()">取消</button></div></div>';
+      return;
+    }
     var stale = (s.last && dayDiff(t, s.last) > 90) ? '<span class="stale">久未更新</span>' : '';
     html += '<div class="mgr-row"><div class="nm">' + esc(s.name) + '</div>' + stale +
       '<span class="meta">' + s.count + ' 条 · 最近 ' + (s.last || '—') + '</span>' +
+      (s.name !== '未分组' ? '<button class="btn-mini" onclick="startRenameProj(\'' + jq(s.name) + '\')">重命名</button>' : '') +
       '<button class="btn-mini" onclick="archiveProject(\'' + jq(s.name) + '\')">归档</button></div>';
   });
   html += '<div class="mgr-sec-t">已归档 <span>' + archived.length + '</span></div>';
@@ -1713,8 +1743,16 @@ function renderProjMgr(){
     html += '<div class="empty" style="padding:12px">没有归档项目</div>';
   }
   archived.forEach(function(s){
+    if(ui.renameProj === s.name){
+      html += '<div class="mgr-row"><div class="todo-edit">' +
+        '<input id="rp-input" value="' + esc(s.name) + '" onkeydown="if(event.key===\'Enter\')saveRenameProj(\'' + jq(s.name) + '\')">' +
+        '<button class="btn-act" onclick="saveRenameProj(\'' + jq(s.name) + '\')">保存</button>' +
+        '<button class="btn-mini" onclick="cancelRenameProj()">取消</button></div></div>';
+      return;
+    }
     html += '<div class="mgr-row"><div class="nm">📁 ' + esc(s.name) + '</div>' +
       '<span class="meta">' + s.count + ' 条 · 最近 ' + (s.last || '—') + '</span>' +
+      '<button class="btn-mini" onclick="startRenameProj(\'' + jq(s.name) + '\')">重命名</button>' +
       '<button class="btn-mini" onclick="viewArchivedLogs(\'' + jq(s.name) + '\')">查看日志</button>' +
       '<button class="btn-mini" onclick="unarchiveProject(\'' + jq(s.name) + '\')">恢复</button></div>';
   });
